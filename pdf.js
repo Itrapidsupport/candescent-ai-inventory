@@ -64,7 +64,14 @@ window.buildInventoryPDF = async (inv, { compare, getPhoto }) => {
     // keep a room together: header + photos + the whole table move to a new page if they don't fit (only split when longer than a page)
     const rowsH = 26 + Math.max(1, r.items.length) * 23 + r.items.filter((i) => (i.note || "").length > 38).length * 11;
     const blockH = 36 + 16 + (thumbs.length ? th + 10 : 0) + rowsH;
-    ensure(blockH <= H - 60 - M ? blockH : 36 + (thumbs.length ? th + 16 : 0) + 80);
+    const avail = H - 60 - y;
+    if (blockH > avail) {
+      // split only when a good chunk fits here AND no 1-2 row orphan lands on the next page; otherwise move the whole room
+      const rowsFit = Math.floor((avail - (blockH - rowsH) - 26) / 23);
+      const left = Math.max(1, r.items.length) - rowsFit;
+      const canSplit = avail > 300 && rowsFit >= 4 && left >= 3;
+      if (!canSplit) { doc.addPage(); y = M; }
+    }
     y += 8;
     doc.setFillColor(244, 181, 122); doc.roundedRect(M, y, 5, 18, 2, 2, "F");
     doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.setTextColor(...DEEP); doc.text(r.name, M + 14, y + 13.5);
