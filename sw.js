@@ -1,7 +1,7 @@
 /* App shell cache. Shared github.io origin: only ever touch caches with our own prefix. */
 const PREFIX = "cai-inv-";
-const CACHE = PREFIX + "v3";
-const SHELL = ["./", "index.html", "styles.css?v=3", "app.js?v=3", "pdf.js?v=3", "compress-worker.js", "manifest.webmanifest",
+const CACHE = PREFIX + "v4";
+const SHELL = ["./", "index.html", "styles.css?v=4", "app.js?v=4", "pdf.js?v=4", "compress-worker.js", "manifest.webmanifest",
   "vendor/jspdf.umd.min.js", "vendor/jspdf.plugin.autotable.min.js", "assets/logo.png", "assets/itrs.png", "assets/icon.svg", "assets/icon-180.png", "assets/icon-192.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => {

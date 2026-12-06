@@ -41,6 +41,15 @@ window.buildInventoryPDF = async (inv, { compare, getPhoto }) => {
     doc.setFontSize(11); doc.setTextColor(...INK); doc.text(doc.splitTextToSize(String(c[1]), colW - 14)[0], cx, cy + 14);
   });
   y += Math.ceil(cells.length / 2) * 34 + 4;
+  // page-1 summary: big total + one line per room
+  doc.setFillColor(243, 246, 246); const sumH = 40 + Math.ceil(inv.rooms.length / 2) * 15;
+  doc.roundedRect(M, y, CW, sumH, 6, 6, "F");
+  doc.setFont("helvetica", "bold"); doc.setFontSize(22); doc.setTextColor(...DEEP); doc.text(String(totalItems), M + 14, y + 28);
+  const tw0 = doc.getTextWidth(String(totalItems));
+  doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(...MUTED); doc.text(`items in ${inv.rooms.length} room${inv.rooms.length === 1 ? "" : "s"}`, M + 20 + tw0, y + 27);
+  doc.setFontSize(9.5); doc.setTextColor(...INK);
+  inv.rooms.forEach((r, i) => { const k = r.items.reduce((a, it) => a + (+it.quantity || 0), 0); doc.text(`${r.name}: ${k} item${k === 1 ? "" : "s"}`, M + 14 + (i % 2) * (CW / 2), y + 46 + Math.floor(i / 2) * 15); });
+  y += sumH + 10;
 
   const ensure = (need) => { if (y + need > H - 60) { doc.addPage(); y = M; } };
   const alignAll = (cols) => (d) => { if (cols.includes(d.column.index)) d.cell.styles.halign = "center"; };
@@ -52,14 +61,22 @@ window.buildInventoryPDF = async (inv, { compare, getPhoto }) => {
     for (const p of r.photos) { const rec = await getPhoto(p.id); if (rec) { const src = await toDataURL(rec.thumb); thumbs.push({ src, d: await dims(src), at: p.takenAt }); } }
     const tw = (CW - 3 * 8) / 4;
     const th = thumbs.length ? Math.max(...thumbs.map((t) => Math.min(tw * 1.34, tw * t.d.h / t.d.w))) : 0;
-    ensure(30 + (thumbs.length ? th + 16 : 0) + 60);
+    // keep a room together: header + photos + the whole table move to a new page if they don't fit (only split when longer than a page)
+    const rowsH = 26 + Math.max(1, r.items.length) * 23 + r.items.filter((i) => (i.note || "").length > 38).length * 11;
+    const blockH = 36 + 16 + (thumbs.length ? th + 10 : 0) + rowsH;
+    ensure(blockH <= H - 60 - M ? blockH : 36 + (thumbs.length ? th + 16 : 0) + 80);
     y += 8;
     doc.setFillColor(244, 181, 122); doc.roundedRect(M, y, 5, 18, 2, 2, "F");
     doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.setTextColor(...DEEP); doc.text(r.name, M + 14, y + 13.5);
     const n = r.items.reduce((a, i) => a + (+i.quantity || 0), 0);
     doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(...MUTED);
     doc.text(`${n} item${n === 1 ? "" : "s"}${r.mode === "manual" ? ", picked from list" : r.ai ? ", AI draft reviewed" : ""}`, W - M, y + 13.5, { align: "right" });
-    y += 28;
+    y += 24;
+    const cc = {}; r.items.forEach((i) => { cc[i.condition] = (cc[i.condition] || 0) + (+i.quantity || 0); });
+    const condTxt = Object.entries(cc).map(([c, k]) => `${k} ${c}`).join(", ");
+    doc.setFontSize(9); doc.setTextColor(...MUTED);
+    doc.text(r.items.length ? `${r.items.length} line items, ${n} pieces${condTxt ? ` (${condTxt})` : ""}, ${r.photos.length} photo${r.photos.length === 1 ? "" : "s"}` : "No items recorded", M + 14, y + 2);
+    y += 14;
     if (thumbs.length) {
       thumbs.forEach((t, i) => {
         const x = M + i * (tw + 8); const h = Math.min(tw * 1.34, tw * t.d.h / t.d.w);

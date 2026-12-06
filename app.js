@@ -158,6 +158,15 @@ function start() {
   };
 }
 
+async function aiImage(blob) {
+  try {
+    const bmp = await createImageBitmap(blob); const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+    if (k >= 1) return blobToDataURL(blob);
+    const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", 0.85);
+  } catch { return blobToDataURL(blob); }
+}
+
 /* ---------- rooms ---------- */
 function rooms(inv) {
   bar({ title: inv.property, back: "#/" });
@@ -165,7 +174,7 @@ function rooms(inv) {
   const suggestions = inv.compareData ? [...new Set([...inv.compareData.rooms.map((r) => r.name), ...ROOMS])] : ROOMS;
   view.innerHTML = `<h1>Rooms</h1>
   <p class="lead">${inv.rooms.length ? "Tap a room to add photos and items." : "Add the rooms you're inventorying."}${inv.compareData ? ` Comparing with move-in ${esc(inv.compareTo)}.` : ""}</p>
-  <div class="list rooms-grid">${inv.rooms.map((r) => { const n = r.items.reduce((a, i) => a + (+i.quantity || 0), 0); return `<a class="row-card" href="#/inv/${inv.id}/room/${r.key}"><div class="room-icon ${r.items.length ? "done" : ""}">${r.mode === "manual" ? ICON.list : ICON.room}</div><div class="grow"><div class="t">${esc(r.name)}</div><div class="s">${r.photos.length} photo${r.photos.length === 1 ? "" : "s"} &middot; ${n} item${n === 1 ? "" : "s"}</div></div>${ICON.chev}</a>`; }).join("")}</div>
+  <div class="list rooms-grid">${inv.rooms.map((r) => { const n = r.items.reduce((a, i) => a + (+i.quantity || 0), 0); const chk = r.items.filter((i) => i.conf === "check" || i.conf === "qty").length; const pct = r.items.length ? Math.round((1 - chk / r.items.length) * 100) : 0; return `<a class="row-card room-card" href="#/inv/${inv.id}/room/${r.key}"><div class="ring ${r.items.length && !chk ? "done" : ""}" style="--p:${pct}" aria-label="${pct}% reviewed"><span>${r.items.length ? n : r.mode === "manual" ? ICON.list : ICON.room}</span></div><div class="grow"><div class="t">${esc(r.name)}</div><div class="s">${r.photos.length} photo${r.photos.length === 1 ? "" : "s"} &middot; ${n} item${n === 1 ? "" : "s"}${chk ? ` &middot; <span class="chk-txt">${chk} to check</span>` : r.items.length ? " &middot; reviewed" : ""}</div></div>${ICON.chev}</a>`; }).join("")}</div>
   <h2>Add a room</h2>
   <div class="chips">${suggestions.filter((n) => !used.has(n)).map((n) => `<button class="chip" data-room="${esc(n)}">+ ${esc(n)}</button>`).join("")}</div>
   <div class="custom-room"><input class="input" id="custom" placeholder="Other room, e.g. Den" autocapitalize="words"><button class="btn btn-ghost" id="addCustom">Add</button></div>
@@ -181,31 +190,34 @@ function rooms(inv) {
 async function room(inv, key) {
   const r = inv.rooms.find((x) => x.key === key); if (!r) { location.hash = `#/inv/${inv.id}`; return; }
   bar({ title: r.name, back: `#/inv/${inv.id}`, right: `<button class="btn-quiet btn" id="rmRoom" aria-label="Remove room">${ICON.trash}</button>` });
-  let busy = false, aiTimer = null;
+  let busy = false, aiTimer = null, justIdentified = false;
   const draw = async () => {
     const thumbs = await Promise.all(r.photos.map((p) => photoURL(p.id)));
     const manual = r.mode === "manual";
     const preset = presetFor(r.name);
+    const nChk = r.items.filter((i) => i.conf === "check" || i.conf === "qty").length;
     view.innerHTML = `
     <div class="seg" id="mode" role="group" aria-label="Mode" style="margin-bottom:18px"><button aria-pressed="${!manual}" data-m="ai">${ICON.spark.replace('width="20" height="20"', 'width="16" height="16"')} Photos + AI</button><button aria-pressed="${manual}" data-m="manual">Pick from list</button></div>
     ${manual ? `
       <h2 style="margin-top:0">Tap to add</h2>
       <div class="picker">${preset.map((n) => { const on = r.items.some((i) => i.name.toLowerCase() === n.toLowerCase()); return `<button class="chip" data-pick="${esc(n)}" aria-pressed="${on}">${on ? "&#10003; " : "+ "}${esc(n)}</button>`; }).join("")}</div>
-    ` : `
-      <div class="photos">${r.photos.map((p, i) => `<div class="ph"><img src="${thumbs[i]}" alt="Photo ${i + 1}"><span class="n">${i + 1}</span><button class="x" data-rmph="${p.id}" aria-label="Remove photo ${i + 1}">${ICON.x}</button></div>`).join("")}${r.photos.length < 4 ? `<button class="ph-add" id="shoot">${ICON.cam}<span>${r.photos.length ? "Add photo" : "Take photo"}</span></button>` : ""}</div>
-      <div id="aiBox">${r.ai ? `<div class="ai-meta">Identified ${fmt(r.ai.at, { hour: "numeric", minute: "2-digit" })} MT from ${r.ai.photos} photo${r.ai.photos === 1 ? "" : "s"} in ${(r.ai.ms / 1000).toFixed(1)} s. Check every row.</div>` : ""}</div>
-    `}
-    <h2 style="${manual ? "" : "margin-top:6px"}">Items <span class="muted small">(${r.items.reduce((a, i) => a + (+i.quantity || 0), 0)})</span></h2>
+    ` : `<div class="room-grid"><div class="col-photos">
+      <div class="photos ${busy ? "scanning" : ""}">${r.photos.map((p, i) => `<div class="ph" data-phn="${i + 1}"><img src="${thumbs[i]}" alt="Photo ${i + 1}"><span class="n">${i + 1}</span><button class="x" data-rmph="${p.id}" aria-label="Remove photo ${i + 1}">${ICON.x}</button></div>`).join("")}${r.photos.length < 4 ? `<button class="ph-add" id="shoot">${ICON.cam}<span>${r.photos.length ? "Add photo" : "Take photo"}</span></button>` : ""}</div>
+      <div id="aiBox">${r.ai ? `<div class="ai-meta">Identified ${fmt(r.ai.at, { hour: "numeric", minute: "2-digit" })} MT from ${r.ai.photos} photo${r.ai.photos === 1 ? "" : "s"} in ${(r.ai.ms / 1000).toFixed(1)} s. ${nChk ? `${nChk} row${nChk === 1 ? "" : "s"} marked Check. Tap a row's photo tag to see where it is.` : "Both AI models agree on every row."}</div>` : ""}</div>
+    </div><div class="col-items">`}
+    <div class="items-head"><h2>Items <span class="muted small">(${r.items.reduce((a, i) => a + (+i.quantity || 0), 0)})</span></h2>${nChk ? `<button class="btn-ok" id="allOk">${ICON.check}<span>Looks right</span></button>` : ""}</div>
+    <button class="missed" id="missed">+ Missed something? Add item</button>
     <div class="items" id="items">
-      ${r.items.length ? r.items.map((it) => `<div class="item" data-id="${it.id}">
-        <div class="item-top"><input class="item-name" value="${esc(it.name)}" aria-label="Item name" data-f="name"><span class="src">${it.source === "ai" ? `AI${it.photos && it.photos.length ? " &middot; photo " + it.photos.join(", ") : ""}` : "Added"}</span><button class="item-del" data-del="${it.id}" aria-label="Delete ${esc(it.name)}">${ICON.trash}</button></div>
-        <div class="item-bot"><div class="stepper"><button data-q="-1" aria-label="Less">&minus;</button><input type="number" inputmode="numeric" min="0" value="${+it.quantity || 0}" data-f="quantity" aria-label="Quantity"><button data-q="1" aria-label="More">+</button></div>
-        <select class="cond" data-f="condition" data-c="${it.condition}" aria-label="Condition">${CONDITIONS.map((c) => `<option ${c === it.condition ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+      ${r.items.length ? r.items.map((it, ix) => `<div class="item ${justIdentified ? "pop" : ""} ${it.conf === "check" ? "is-check" : ""}" style="--i:${ix}" data-id="${it.id}">
+        <div class="item-top"><input class="item-name" value="${esc(it.name)}" aria-label="Item name" data-f="name">${it.conf === "check" ? `<span class="badge-check" title="Only one AI model saw this. Confirm or delete.">Check</span>` : ""}<button class="src" data-show="${(it.photos || []).join(",")}" ${it.source === "ai" && it.photos && it.photos.length ? "" : "disabled"}>${it.source === "ai" ? `AI${it.photos && it.photos.length ? " &middot; photo " + it.photos.join(", ") : ""}` : "Added"}</button><button class="item-del" data-del="${it.id}" aria-label="Delete ${esc(it.name)}">${ICON.trash}</button></div>
+        <div class="item-bot"><div class="stepper ${it.conf === "qty" ? "is-check" : ""}" ${it.conf === "qty" ? `title="The two AI models counted ${it.quantity} and ${it.alt}"` : ""}><button data-q="-1" aria-label="Less">&minus;</button><input type="number" inputmode="numeric" min="0" value="${+it.quantity || 0}" data-f="quantity" aria-label="Quantity"><button data-q="1" aria-label="More">+</button></div>
+        <select class="cond" data-f="condition" data-c="${it.condition}" aria-label="Condition">${CONDITIONS.map((c) => `<option ${c === it.condition ? "selected" : ""}>${c}</option>`).join("")}</select>${it.conf === "qty" ? `<span class="badge-check qty">Check count: ${it.quantity} or ${it.alt}?</span>` : ""}</div>
         <input class="item-note" value="${esc(it.note || "")}" placeholder="Note (colour, material, damage)" data-f="note" aria-label="Note">
       </div>`).join("") : `<div class="empty">${manual ? "Tap items above to add them." : r.photos.length ? "Tap Identify items, or add items yourself." : "Take a photo of the room to start."}</div>`}
       <div class="add-row"><input class="input" id="newItem" placeholder="Add an item" autocapitalize="sentences"><button class="btn btn-ghost" id="addItem" style="min-height:48px">Add</button></div>
-    </div>
+    </div>${manual ? "" : "</div></div>"}
     ${foot()}`;
+    justIdentified = false;
     // dock
     if (manual) dock(`<a class="btn btn-dark" href="#/inv/${inv.id}">Done with ${esc(r.name)}</a>`);
     else if (r.photos.length && !busy) dock(`<button class="btn btn-primary" id="identify">${ICON.spark}<span>${r.ai ? "Identify again" : "Identify items"}</span></button>${r.items.length ? `<a class="btn btn-ghost" href="#/inv/${inv.id}" style="flex:.55">Done</a>` : ""}`);
@@ -227,11 +239,18 @@ async function room(inv, key) {
     items.oninput = items.onchange = async (e) => {
       const el = e.target; const f = el.dataset.f; if (!f) return; const row = el.closest(".item"); const it = r.items.find((i) => i.id === row.dataset.id); if (!it) return;
       it[f] = f === "quantity" ? Math.max(0, parseInt(el.value, 10) || 0) : el.value; if (f === "condition") el.dataset.c = el.value;
+      if (it.conf === "check" || it.conf === "qty") { touch(it); row.classList.remove("is-check"); row.querySelectorAll(".badge-check").forEach((b) => b.remove()); row.querySelector(".stepper").classList.remove("is-check"); }
       await save(inv);
     };
+    const touch = (it) => { if (it && (it.conf === "check" || it.conf === "qty")) { it.conf = "ok"; } };
+    $("#missed").onclick = () => { const n = $("#newItem"); n.scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => n.focus(), 250); };
+    $("#allOk") && ($("#allOk").onclick = async () => { r.items.forEach((i) => { if (i.conf === "check" || i.conf === "qty") i.conf = "ok"; }); await save(inv); await draw(); toast("All rows confirmed"); });
     items.onclick = async (e) => {
+      const sh = e.target.closest("[data-show]");
+      if (sh && sh.dataset.show) { const ns = sh.dataset.show.split(","); view.querySelectorAll(".ph").forEach((p) => p.classList.toggle("hl", ns.includes(p.dataset.phn))); view.querySelectorAll(".item").forEach((x) => x.classList.remove("sel")); sh.closest(".item").classList.add("sel");
+        const first = view.querySelector(`.ph[data-phn="${ns[0]}"]`); if (first && window.innerWidth < 900) first.scrollIntoView({ behavior: "smooth", block: "center" }); clearTimeout(window._hlT); window._hlT = setTimeout(() => view.querySelectorAll(".ph.hl").forEach((p) => p.classList.remove("hl")), 2600); return; }
       const q = e.target.closest("[data-q]"); const d = e.target.closest("[data-del]");
-      if (q) { const row = q.closest(".item"); const it = r.items.find((i) => i.id === row.dataset.id); it.quantity = Math.max(0, (+it.quantity || 0) + +q.dataset.q); row.querySelector("[data-f=quantity]").value = it.quantity; await save(inv); }
+      if (q) { const row = q.closest(".item"); const it = r.items.find((i) => i.id === row.dataset.id); touch(it); row.querySelector(".stepper").classList.remove("is-check"); const bq = row.querySelector(".badge-check.qty"); bq && bq.remove(); it.quantity = Math.max(0, (+it.quantity || 0) + +q.dataset.q); row.querySelector("[data-f=quantity]").value = it.quantity; await save(inv); }
       if (d) { const it = r.items.find((i) => i.id === d.dataset.del); r.items = r.items.filter((i) => i !== it); await save(inv); draw(); toast(`Removed ${it.name}`); }
     };
     const addItem = async () => { const v = $("#newItem").value.trim(); if (!v) { $("#newItem").focus(); return; } r.items.push({ id: uid(), name: v.replace(/^./, (c) => c.toUpperCase()), quantity: 1, condition: "Good", note: "", source: "manual" }); await save(inv); await draw(); $("#newItem").focus(); };
@@ -252,19 +271,21 @@ async function room(inv, key) {
   const identify = async () => {
     if (busy || !r.photos.length) return; busy = true;
     const t0 = Date.now(); dock(""); const box = $("#aiBox");
-    box.innerHTML = `<div class="ai-card"><span class="dot"></span><div><div class="t">Identifying items&hellip; <span id="secs">0 s</span></div><div class="s">Reading ${r.photos.length} photo${r.photos.length === 1 ? "" : "s"} of the ${esc(r.name.toLowerCase())}</div></div></div>`;
-    aiTimer = setInterval(() => { const s = $("#secs"); if (s) s.textContent = `${Math.round((Date.now() - t0) / 1000)} s`; }, 500);
+    box.innerHTML = `<div class="ai-card"><span class="dot"></span><div><div class="t">Identifying items&hellip; <span id="secs">0 s</span></div><div class="s" id="aiStage">Two AI models are reading ${r.photos.length} photo${r.photos.length === 1 ? "" : "s"} of the ${esc(r.name.toLowerCase())}</div></div></div>`;
+    view.querySelector(".photos")?.classList.add("scanning"); $("#missed") && ($("#missed").disabled = true);
+    const stages = ["Two AI models are reading the photos", "Counting each item", "Comparing the two answers", "Double-checking anything only one model saw"];
+    aiTimer = setInterval(() => { const sec = (Date.now() - t0) / 1000; const s = $("#secs"); if (s) s.textContent = `${Math.round(sec)} s`; const st = $("#aiStage"); if (st) st.textContent = stages[Math.min(stages.length - 1, Math.floor(sec / 2.2))] + "…"; }, 500);
     try {
-      const images = await Promise.all(r.photos.map(async (p) => blobToDataURL((await get("photos", p.id)).full)));
+      const images = await Promise.all(r.photos.map(async (p) => aiImage((await get("photos", p.id)).full)));
       const res = await fetch(`${API}/api/identify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ room: r.name, images }) });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || `Server error ${res.status}`);
       const keep = r.items.filter((i) => i.source !== "ai");
-      const fresh = j.items.map((i) => ({ id: uid(), name: i.name, quantity: i.quantity, condition: i.condition, note: i.note, photos: i.photos, source: "ai" }));
+      const fresh = j.items.map((i) => ({ id: uid(), name: i.name, quantity: i.quantity, condition: i.condition, note: i.note, photos: i.photos, source: "ai", conf: i.conf || "high", alt: i.alt }));
       r.items = [...fresh, ...keep.filter((k) => !fresh.some((f) => f.name.toLowerCase() === k.name.toLowerCase()))];
-      r.ai = { at: Date.now(), ms: Date.now() - t0, photos: r.photos.length, model: j.model, costUsd: j.costUsd };
+      r.ai = { at: Date.now(), ms: Date.now() - t0, photos: r.photos.length, model: j.model, costUsd: j.costUsd }; justIdentified = true;
       await save(inv);
-      toast(fresh.length ? `${fresh.length} items found. Check them over.` : "No items found. Add them yourself or retake the photo.");
+      const nc = fresh.filter((i) => i.conf !== "high").length; toast(fresh.length ? `${fresh.length} items found${nc ? `, ${nc} to check` : ""}` : "No items found. Add them yourself or retake the photo.");
     } catch (e) {
       toast(`${e.message}. You can add items yourself.`, 4200);
     } finally { clearInterval(aiTimer); busy = false; draw(); }
